@@ -1,0 +1,54 @@
+name: Verify login UI
+on:
+  push:
+    branches: [master, feature-button-background-color]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Build and identify the UI revision
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          stage=$(git log -1 --format=%s -- app/src/main/res/layout/activity_main.xml | sed -n 's/^Commit 00\([1-4]\):.*/\1/p')
+          test -n "$stage"
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
+          if [ "$stage" = 2 ]; then
+            git clone https://github.com/jibrilmuhammadadam/Practical3_GitHub.git "$RUNNER_TEMP/teacher"
+            git -C "$RUNNER_TEMP/teacher" checkout --detach 85bd8ad9e19292487e68b7d20b182f6668b5bf43
+            (cd "$RUNNER_TEMP/teacher" && bash gradlew :app:assembleDebug)
+            cp "$RUNNER_TEMP/teacher/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/initial.apk"
+          fi
+          bash gradlew :app:assembleDebug
+      - name: Prepare Android emulator checks
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          python3 -m venv "$RUNNER_TEMP/ui-venv"
+          "$RUNNER_TEMP/ui-venv/bin/pip" install Pillow
+      - name: Run the login screen on a phone
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            if [ "$STAGE" = 2 ]; then "$RUNNER_TEMP/ui-venv/bin/python" .github/tests/login_ui.py "$RUNNER_TEMP/initial.apk" 1; fi
+            "$RUNNER_TEMP/ui-venv/bin/python" .github/tests/login_ui.py app/build/outputs/apk/debug/app-debug.apk "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: login-screen
+          path: screenshots/
